@@ -674,6 +674,9 @@
     .traj-title {
       color: #fff;
       font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 6px;
     }
     .traj-desc {
       margin-top: 2px;
@@ -681,14 +684,11 @@
     }
       .traj-item {
       position: relative;
-      padding-right: 24px;
+      padding-right: 28px;
       cursor: pointer;
     }
     .traj-item:hover .traj-title { color: var(--orange); }
     .traj-delete {
-      position: absolute;
-      top: 6px;
-      right: 0;
       border: none;
       background: none;
       color: var(--orange);
@@ -696,6 +696,34 @@
       cursor: pointer;
     }
     .traj-delete:hover { color: #ff7b69; }
+    .traj-actions {
+      position: absolute;
+      top: 6px;
+      right: 0;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .traj-visibility {
+      border: none;
+      background: none;
+      color: var(--white-soft);
+      font-size: 18px;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .traj-visibility:hover { color: var(--orange); }
+    .trajectory-number {
+      padding: 2px 6px;
+      border: 1px solid var(--orange);
+      border-radius: 4px;
+      background: var(--ink);
+      color: var(--orange-soft);
+      font-family: var(--font-ui);
+      font-size: 12px;
+      font-weight: 700;
+      box-shadow: 0 2px 7px rgba(0, 0, 0, .35);
+    }
 #btn-traj-open { display: none; }
 body:not(.has-trajectories) #traj-panel,
 body:not(.has-trajectories) #btn-traj-open {
@@ -1113,7 +1141,9 @@ let map, trajCollection, balloonLayout;
 let mapReady = false;
 let pendingStart = null;
 let rulerOn = false;
-
+let rulerLine = null;
+let rulerMarkers = null;
+let rulerLastPoint = null;
 function init() {
 
     map = L.map('map', { minZoom: 3, maxZoom: 14, zoomControl: false }).setView([55.76, 37.64], 7);
@@ -1182,12 +1212,12 @@ function init() {
     if (hasPredictParams) runPrediction();
 }
 function initRuler() {
-  let lastPoint = null;
+  rulerLastPoint = null;
   const theme = getComputedStyle(document.documentElement);
   const rulerColor = theme.getPropertyValue('--orange').trim();
   const rulerFill = theme.getPropertyValue('--ink').trim();
-  const rulerMarkers = L.layerGroup().addTo(map);
-  const rulerLine = L.polyline([], {
+  rulerMarkers = L.layerGroup().addTo(map);
+  rulerLine = L.polyline([], {
     color: rulerColor, weight: 3, opacity: 0.9, dashArray: '6 6', interactive: false,
   }).addTo(map);
 
@@ -1201,18 +1231,18 @@ function initRuler() {
     })
       .addTo(rulerMarkers);
 
-    if (lastPoint !== null) {
-      const segment = map.distance(lastPoint, e.latlng);
+    if (rulerLastPoint !== null) {
+      const segment = map.distance(rulerLastPoint, e.latlng);
       const middle = L.latLng(
-        (lastPoint.lat + e.latlng.lat) / 2,
-        (lastPoint.lng + e.latlng.lng) / 2
+        (rulerLastPoint.lat + e.latlng.lat) / 2,
+        (rulerLastPoint.lng + e.latlng.lng) / 2
       );
       L.tooltip({ permanent: true, direction: 'center', className: 'ruler-label' })
         .setLatLng(middle)
         .setContent((segment/1000).toFixed(1) + ' км')
         .addTo(rulerMarkers);
     }
-    lastPoint = e.latlng;
+    rulerLastPoint = e.latlng;
   });
 
   const RulerControl = L.Control.extend({
@@ -1241,9 +1271,9 @@ function initRuler() {
         } else {
           map.doubleClickZoom.enable();
           map.getContainer().style.cursor = '';
-          rulerLine.setLatLngs([]);
-          rulerMarkers.clearLayers();
-          lastPoint = null;
+          //rulerLine.setLatLngs([]);
+          //rulerMarkers.clearLayers();
+          //rulerLastPoint = null;
         }
       });
 
@@ -1254,6 +1284,13 @@ function initRuler() {
 
   new RulerControl().addTo(map);
 }
+function clearRuler() {
+  if (!rulerLine || !rulerMarkers) return;
+
+  rulerLine.setLatLngs([]);
+  rulerMarkers.clearLayers();
+  rulerLastPoint = null;
+}
 // ─────────────── Состояние ──────────────────────
 let startMarker = null;
 let landMarker  = null;
@@ -1261,6 +1298,7 @@ let burstMarker = null;
 let lastTrajectory = [];
 const SAVED_KEY = 'savedTrajectories';
 let trajectories = loadSaved();
+const trajectoryLayers = new Map();
 let nextTrajectoryId = 1;
 
 function loadSaved() {
@@ -1283,17 +1321,21 @@ function saveAll(list) {
 }
 
 function saveTrajectory(params, info, points) {
-  trajectories.push({
+  const trajectory = {
     id: Date.now(),
     createdAt: new Date().toISOString(),
     params,
     info,
     points,
-  });
+    visible: true,
+  };
+  trajectories.push(trajectory);
   if (!saveAll(trajectories)) {
     trajectories.pop();
+    return null;
   }
   renderTrajectoryList();
+  return trajectory;
 }
 function zoomToTrajectory(t) {
   map.fitBounds(t.points.map(p => [p.lat, p.lon]), { padding: [40, 40] });
@@ -1304,14 +1346,31 @@ function zoomToTrajectory(t) {
 function toggleTrajPanel() {
   document.getElementById('traj-panel').classList.toggle('open');
 }
+function toggleTrajectoryVisibility(id) {
+  const trajectory = trajectories.find(item => item.id === id);
+  const layer = trajectoryLayers.get(id);
+  if (!trajectory || !layer) return;
+
+  trajectory.visible = !(trajectory.visible ?? true);
+  if (trajectory.visible) {
+    layer.addTo(trajCollection);
+  } else {
+    trajCollection.removeLayer(layer);
+  }
+
+  saveAll(trajectories);
+  renderTrajectoryList();
+}
 function deleteTrajectory(id) {
   trajectories = trajectories.filter(trajectory => trajectory.id !== id);
+  trajectoryLayers.delete(id);
   if (trajectories.length === 0) {
-    clearTrajectory();
+    clearTrajectory(true, false);
     return;
   }
   saveAll(trajectories);
   trajCollection.clearLayers();
+  trajectoryLayers.clear();
   restoreTrajectories();
 }
 function renderTrajectoryList() {
@@ -1329,13 +1388,19 @@ function renderTrajectoryList() {
 
     const title = document.createElement('div');
     title.className = 'traj-title';
-    title.textContent = `${i + 1}. ${t.params.launch_date} ${t.params.launch_time} UTC`;
-
     const desc = document.createElement('div');
     desc.className = 'traj-desc';
     const p = t.params;
     const isFloat = p.profile === 'float_profile';
+    const modelNames = {
+      approx: 'GFS 1.0°',
+      full: 'GFS 0.5°',
+      icon: 'ICON-EU 0.0625°',
+    };
+    const modelMode = t.info?.gfs_mode ?? p.gfs_mode;
+    const modelLabel = modelNames[modelMode] ?? 'Модель не указана';
     desc.textContent = [
+      `Модель: ${modelLabel}`,
       `Подъём ${p.ascent_rate} м/с · спуск ${p.descent_rate} м/с`,
       isFloat
         ? `Дрейф на ${p.float_altitude} м · ${+(p.max_float_seconds / 3600).toFixed(1)} ч`
@@ -1348,6 +1413,16 @@ function renderTrajectoryList() {
 
     const item = document.createElement('div');
     item.className = 'traj-item';
+    const visibility = document.createElement('button');
+    visibility.className = 'traj-visibility';
+    visibility.textContent = (t.visible ?? true) ? '◉' : '○';
+    visibility.title = (t.visible ?? true)
+      ? 'Скрыть траекторию'
+      : 'Показать траекторию';
+    visibility.addEventListener('click', event => {
+      event.stopPropagation();
+      toggleTrajectoryVisibility(t.id);
+    });
     const del = document.createElement('button');
     del.className = 'traj-delete';
     del.textContent = '✕';
@@ -1358,12 +1433,26 @@ function renderTrajectoryList() {
     });
 
     item.addEventListener('click', () => zoomToTrajectory(t));
-    item.append(del, title, desc);
+    const actions = document.createElement('div');
+    actions.className = 'traj-actions';
+    actions.append(del);
+    title.append(
+      visibility,
+      document.createTextNode(`${i + 1}. ${t.params.launch_date} ${t.params.launch_time} UTC`),
+    );
+    item.append(actions, title, desc);
     list.append(item);
   });
 }
 function restoreTrajectories() {
-  trajectories.forEach(t => drawTrajectory(t.points));
+  trajectories.forEach((t, index) => {
+    const layer = drawTrajectory(t.points, undefined, undefined, {
+      visible: t.visible !== false,
+      fit: false,
+      number: index + 1,
+    });
+    trajectoryLayers.set(t.id, layer);
+  });
   renderTrajectoryList();
 }
 const todayUtc = new Date();
@@ -2422,14 +2511,16 @@ async function runPrediction() {
     // 2. Ждём результат, опрашивая статус задачи.
     const data = await pollPrediction(startData.task_id, baseMsg);
 
-    drawTrajectory(data.trajectory, lat, lon);
-
     const inf = data.info || {};
     const gridText = inf.grid ? ` · сетка ${inf.grid}` : '';
     showStatus(body.gfs_mode === 'icon'
       ? 'Удачный расчёт'
       : `Траектория готова · ${inf.source || 'NOAA GFS AWS'}${gridText} · ${data.trajectory.length} точек`);
-    saveTrajectory(body, inf, data.trajectory);
+    const savedTrajectory = saveTrajectory(body, inf, data.trajectory);
+    const layer = drawTrajectory(data.trajectory, lat, lon, {
+      number: trajectories.length,
+    });
+    if (savedTrajectory) trajectoryLayers.set(savedTrajectory.id, layer);
 
   } catch (err) {
     showStatus('Ошибка: ' + err.message, true);
@@ -2455,11 +2546,29 @@ function phaseSegments(points) {
 }
 
 // ─────────────── Отрисовка траектории ───────────
-function drawTrajectory(points, startLat, startLon) {
+function drawTrajectory(
+  points,
+  startLat,
+  startLon,
+  { visible = true, fit = true, number = null } = {},
+) {
   if (!points || !points.length) return;
-  const trajectoryLayer = L.layerGroup().addTo(trajCollection);
+  const trajectoryLayer = L.layerGroup();
+  if (visible) trajectoryLayer.addTo(trajCollection);
   lastTrajectory = points;
   document.getElementById('export-row').classList.add('show');
+
+  if (number !== null) {
+    const start = points[0];
+    L.tooltip({
+      permanent: true,
+      direction: 'right',
+      className: 'trajectory-number',
+    })
+      .setLatLng([start.lat, start.lon])
+      .setContent(`№ ${number}`)
+      .addTo(trajectoryLayer);
+  }
 
   // ── Отрезки по фазам (координаты [широта, долгота]) ──
   phaseSegments(points).forEach(segment => {
@@ -2468,7 +2577,7 @@ function drawTrajectory(points, startLat, startLon) {
       weight: 3.5,
       opacity: 0.88,
       bubblingMouseEvents: false,
-    }).addTo(trajCollection);
+    }).addTo(trajectoryLayer);
   });
 
   // ── Промежуточные точки (каждая 5-я) с балуном ──
@@ -2484,7 +2593,7 @@ function drawTrajectory(points, startLat, startLon) {
 
     L.circleMarker([p.lat, p.lon], dotStyle(phaseColor(p.phase), '#ffffff', 16))
       .bindPopup(popupHtml('Промежуточная точка', body), { className: 'dark-popup' })
-      .addTo(trajCollection);
+      .addTo(trajectoryLayer);
   }
 
   // ── Маркер разрыва (последняя точка подъёма) ──
@@ -2500,7 +2609,7 @@ function drawTrajectory(points, startLat, startLon) {
         balloonMotion(points, burstIdx) +
         balloonTime(burstPt.time) + balloonFlightSecond(points, burstIdx);
     burstMarker = L.circleMarker([burstPt.lat, burstPt.lon], dotStyle('#ffffff', '#111111'))
-    .bindPopup(popupHtml('Точка разрыва', burstMarkerbody), {className: 'dark-popup'}).addTo(trajCollection);
+    .bindPopup(popupHtml('Точка разрыва', burstMarkerbody), {className: 'dark-popup'}).addTo(trajectoryLayer);
   }
 
   // ── Маркер финиша ──
@@ -2509,7 +2618,7 @@ function drawTrajectory(points, startLat, startLon) {
       balloonMotion(points, points.length - 1) +
       balloonTime(last.time) + balloonFlightSecond(points, points.length - 1);
   landMarker = L.circleMarker([last.lat, last.lon], dotStyle('#df715f', '#ffffff'))
-  .bindPopup(popupHtml('Точка финиша', landMarkerbody), {className: 'dark-popup'}).addTo(trajCollection)
+  .bindPopup(popupHtml('Точка финиша', landMarkerbody), {className: 'dark-popup'}).addTo(trajectoryLayer)
 
   // ── Координаты финиша в меню ──
   document.getElementById('res-coords').textContent = formatCoords(last.lat, last.lon);
@@ -2518,18 +2627,22 @@ function drawTrajectory(points, startLat, startLon) {
   // ── Подгоняем границы карты под весь трек ──
   const lats = points.map(p => p.lat);
   const lons = points.map(p => p.lon);
-  map.fitBounds(
-    [[Math.min(...lats), Math.min(...lons)], [Math.max(...lats), Math.max(...lons)]],
-    {padding: [40,40]},
-  );
+  if (fit) {
+    map.fitBounds(
+      [[Math.min(...lats), Math.min(...lons)], [Math.max(...lats), Math.max(...lons)]],
+      {padding: [40,40]},
+    );
+  }
 
   document.getElementById('legend').classList.add('show');
+  return trajectoryLayer;
 }
 
 // ─────────────── Очистка ─────────────────────────
-function clearTrajectory(resetResult = true) {
+function clearTrajectory(resetResult = true, clearRulerLayer = true) {
   if (mapReady) {
     trajCollection.clearLayers();
+    if (clearRulerLayer) clearRuler();
     if (landMarker)  { landMarker.remove();  }
     if (burstMarker) { burstMarker.remove(); }
   }
@@ -2537,6 +2650,7 @@ function clearTrajectory(resetResult = true) {
   burstMarker = null;
   lastTrajectory = [];
   trajectories = [];
+  trajectoryLayers.clear();
   saveAll(trajectories);
   document.getElementById('export-row').classList.remove('show');
   if (resetResult) {
