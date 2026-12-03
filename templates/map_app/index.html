@@ -797,6 +797,65 @@ body:not(.has-trajectories) #btn-traj-open {
       }
     }
 
+    /* ── Панели в правом нижнем углу карты: Leaflet сам ставит их в колонку
+          над линейкой и масштабом, поэтому они не перекрываются ── */
+    .leaflet-control#traj-panel,
+    .leaflet-control#legend {
+      position: relative;
+      inset: auto;
+      margin: 0 10px 10px 0;
+    }
+    .leaflet-control#traj-panel {
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    #traj-panel .panel-head { margin-bottom: 10px; }
+    #traj-panel .panel-head h2 { margin: 0; }
+    .panel-toggle {
+      flex-shrink: 0;
+      width: 24px; height: 24px;
+      padding: 0;
+      border: none;
+      border-radius: 5px;
+      background: var(--ink-muted);
+      color: var(--white-soft);
+      cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      transition: background .2s, color .2s;
+    }
+    .panel-toggle::before {
+      content: '';
+      width: 7px; height: 7px;
+      border-right: 2px solid currentColor;
+      border-bottom: 2px solid currentColor;
+      transform: translateY(2px) rotate(-135deg);
+      transition: transform .2s;
+    }
+    .panel-toggle:hover { background: #3a3a3a; color: var(--orange); }
+    .panel-toggle:focus-visible { outline: 2px solid var(--orange); outline-offset: 1px; }
+    .collapsed .panel-toggle::before { transform: translateY(-2px) rotate(45deg); }
+    .collapsed .panel-body { display: none; }
+    #traj-panel.collapsed .panel-head { margin-bottom: 0; }
+    #traj-panel.collapsed { padding-top: 10px; padding-bottom: 10px; }
+    @media (max-width: 700px) {
+      /* На телефоне панель траекторий открывается кнопкой поверх карты */
+      .leaflet-control#traj-panel {
+        position: fixed;
+        top: 120px; left: 10px; right: 10px;
+        margin: 0;
+        width: auto;
+        max-height: calc(100% - 320px) !important;
+      }
+      #traj-panel .panel-toggle { display: none; }
+      #traj-panel.collapsed .panel-body { display: block; }
+    }
+
     /* ── Линейка: общая чёрно-оранжевая тема ── */
     .ruler-control {
       border: 1px solid #333 !important;
@@ -1050,7 +1109,33 @@ body:not(.has-trajectories) #btn-traj-open {
     </div>
   </div>
   <div class="field-row">
-    <label>Скорость спуска (м/с)</label>
+    <div class="model-heading">
+      <label for="inp-descent-mode">Тип спуска</label>
+      <div class="model-info">
+        <button type="button" id="descent-info-button" class="model-info-button" popovertarget="descent-info-popup" aria-label="Как считается скорость спуска">ⓘ</button>
+        <div id="descent-info-popup" class="model-info-content" popover>
+          <div class="model-info-section">
+            <strong>Парашют</strong>
+            <p>При спуске на парашюте скорость меняется с высотой: наверху воздух разрежен, и зонд падает быстрее, у земли скорость падает до введённой.</p>
+            <p>Сила сопротивления уравновешивает вес: ½·C<sub>d</sub>·S·ρ(h)·v² = m·g, отсюда<br><b>v(h) = v₀·√(ρ₀ / ρ(h))</b>,<br>где v₀ — скорость спуска у уровня моря, ρ₀ ≈ 1,225 кг/м³, ρ(h) — плотность воздуха на высоте h. Так же считает SondeHub.</p>
+            <p>Например, при v₀ = 5 м/с: 10 км — ≈8,6 м/с, 20 км — ≈18,6 м/с, 30 км — ≈42 м/с.</p>
+          </div>
+          <div class="model-info-section">
+            <strong>Клапан</strong>
+            <p>Оболочка не лопается, газ стравливается через клапан. Скорость спуска считается постоянной и равной введённой на всей высоте.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="select-wrap">
+      <select id="inp-descent-mode">
+        <option value="parachute">Парашют</option>
+        <option value="valve">Клапан</option>
+      </select>
+    </div>
+  </div>
+  <div class="field-row">
+    <label id="lbl-descent">Скорость спуска у земли (м/с)</label>
     <input id="inp-descent" type="text" inputmode="decimal" value="5" />
   </div>
   <div class="field-row">
@@ -1133,8 +1218,12 @@ body:not(.has-trajectories) #btn-traj-open {
 </div>
 
 <div class="card" id="traj-panel">
-  <h2>Траектории</h2>
-  <div id="traj-list">Пока пусто</div>
+  <div class="panel-head">
+    <h2>Траектории</h2>
+    <button type="button" class="panel-toggle" onclick="togglePanel('traj-panel')"
+            title="Скрыть" aria-label="Скрыть список траекторий" aria-expanded="true"></button>
+  </div>
+  <div id="traj-list" class="panel-body">Пока пусто</div>
 </div>
 <button id="btn-traj-open" onclick="toggleTrajPanel()">Траектории</button>
 <!-- Кнопка открытия меню -->
@@ -1227,6 +1316,7 @@ function init() {
 
     trajCollection = L.layerGroup().addTo(map);
     initRuler();
+    mountMapPanels();
     map.on('click', function (e) {
       if (rulerOn) return;
         const lat = Number(e.latlng.lat.toFixed(6));
@@ -1320,6 +1410,77 @@ function initRuler() {
 
   new RulerControl().addTo(map);
 }
+// Панель траекторий и легенда становятся обычными контролами Leaflet
+// в правом нижнем углу. Leaflet складывает контролы одного угла в колонку
+// снизу вверх: линейка, над ней легенда, над легендой траектории — так они
+// не налезают друг на друга. Панель растёт вверх до выбора карты.
+const PANEL_STATE_KEY = 'collapsedPanels';
+
+function mountMapPanels() {
+  const PanelControl = L.Control.extend({
+    onAdd: function () {
+      const el = this.options.element;
+      L.DomEvent.disableClickPropagation(el);
+      L.DomEvent.disableScrollPropagation(el);
+      return el;
+    },
+  });
+  // В нижних углах Leaflet ставит каждый новый контрол над предыдущими,
+  // поэтому сначала легенда, потом траектории.
+  new PanelControl({ position: 'bottomright', element: document.getElementById('legend') }).addTo(map);
+  new PanelControl({ position: 'bottomright', element: document.getElementById('traj-panel') }).addTo(map);
+
+  let collapsed = [];
+  try { collapsed = JSON.parse(localStorage.getItem(PANEL_STATE_KEY)) || []; } catch {}
+  collapsed.forEach(id => setPanelCollapsed(id, true));
+
+  // Низ панели стоит на месте, а высота — сколько осталось до выбора карты.
+  // Пересчитываем, когда меняется окно, список карт или легенда.
+  const fit = () => fitTrajPanel();
+  window.addEventListener('resize', fit);
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(fit);
+    const layers = map.getContainer().querySelector('.leaflet-control-layers');
+    if (layers) ro.observe(layers);
+    ro.observe(document.getElementById('legend'));
+  }
+  fit();
+}
+
+function fitTrajPanel() {
+  const panel = document.getElementById('traj-panel');
+  if (!map || !panel) return;
+  if (isMobileLayout()) { panel.style.maxHeight = ''; return; }
+  const corner = map.getContainer().querySelector('.leaflet-top.leaflet-right');
+  const topEdge = corner ? corner.getBoundingClientRect().bottom : 0;
+  const bottom = panel.getBoundingClientRect().bottom;
+  if (!bottom) return; // панель скрыта, пока нет траекторий
+  panel.style.maxHeight = Math.max(120, bottom - topEdge - 10) + 'px';
+}
+
+function setPanelCollapsed(id, collapsed) {
+  const panel = document.getElementById(id);
+  if (!panel || !panel.querySelector('.panel-toggle')) return;
+  panel.classList.toggle('collapsed', collapsed);
+  const btn = panel.querySelector('.panel-toggle');
+  if (btn) {
+    btn.setAttribute('aria-expanded', String(!collapsed));
+    btn.title = collapsed ? 'Показать' : 'Скрыть';
+  }
+}
+
+function togglePanel(id) {
+  const panel = document.getElementById(id);
+  if (!panel) return;
+  const collapsed = !panel.classList.contains('collapsed');
+  setPanelCollapsed(id, collapsed);
+  try {
+    const ids = document.querySelectorAll('.collapsed[id]');
+    localStorage.setItem(PANEL_STATE_KEY, JSON.stringify([...ids].map(el => el.id)));
+  } catch {}
+  fitTrajPanel();
+}
+
 function renderRuler() {
   rulerLine.setLatLngs(rulerPoints);
 }
@@ -1440,6 +1601,7 @@ function renderTrajectoryList() {
   const list = document.getElementById('traj-list');
   list.innerHTML = '';
   document.body.classList.toggle('has-trajectories', trajectories.length > 0);
+  fitTrajPanel();
 
   if (trajectories.length === 0) {
     list.textContent = 'Пока пусто';
@@ -1464,7 +1626,9 @@ function renderTrajectoryList() {
     const modelLabel = modelNames[modelMode] ?? 'Модель не указана';
     desc.textContent = [
       `Модель: ${modelLabel}`,
-      `Подъём ${p.ascent_rate} м/с · спуск ${p.descent_rate} м/с`,
+      `Подъём ${p.ascent_rate} м/с · спуск ${p.descent_rate} м/с`
+        + ((t.info?.descent_mode ?? p.descent_mode) === 'valve' ? ' (клапан)'
+          : (t.info?.descent_mode ?? p.descent_mode) === 'parachute' ? ' у земли (парашют)' : ''),
       isFloat
         ? `Дрейф на ${p.float_altitude} м · ${+(p.max_float_seconds / 3600).toFixed(1)} ч`
         : `Разрыв на ${p.burst_altitude} м`,
@@ -2271,6 +2435,7 @@ function applyPredictQueryParams() {
   const maxFloatHours = parsePredictNumber(params.get('max_float_hours'), 48);
   const profile = params.get('profile') || 'standard';
   const gfsMode = params.get('gfs_mode') || 'approx';
+  const descentMode = params.get('descent_mode') === 'valve' ? 'valve' : 'parachute';
   const launchDateTime = params.get('launch_datetime');
 
   if (Number.isFinite(lat) && Number.isFinite(lon)) {
@@ -2283,6 +2448,7 @@ function applyPredictQueryParams() {
   document.getElementById('inp-float-alt-unit').value = 'm';
   document.getElementById('inp-burst-unit').value = 'm';
   document.getElementById('inp-descent').value = descentRate;
+  document.getElementById('inp-descent-mode').value = descentMode;
   if (Number.isFinite(maxFloatSeconds)) {
     setFloatDurationSeconds(maxFloatSeconds);
   } else {
@@ -2533,6 +2699,7 @@ async function runPrediction() {
       float_altitude:   readAltitudeMeters('inp-float-alt', 5000),
       burst_altitude:   readAltitudeMeters('inp-burst', 30000),
       descent_rate:     readNumber('inp-descent', 5, 0.1),
+      descent_mode:     document.getElementById('inp-descent-mode').value,
       profile:          document.getElementById('inp-profile').value,
       max_float_seconds: maxFloatSeconds,
       gfs_mode:         document.getElementById('inp-gfs-mode').value,
@@ -2746,25 +2913,54 @@ function getCsrfToken() {
 }
 
 // Popover выводится поверх меню и не обрезается его прокруткой.
-const modelInfoButton = document.getElementById('model-info-button');
-const modelInfoPopup = document.getElementById('model-info-popup');
-function positionModelInfo() {
-  if (!modelInfoPopup.matches(':popover-open')) return;
-  const anchor = modelInfoButton.getBoundingClientRect();
-  const padding = 10;
-  const width = modelInfoPopup.offsetWidth;
-  const height = modelInfoPopup.offsetHeight;
-  // Нижний левый угол у значка; на узком экране остаёмся в его пределах.
-  const left = Math.max(padding, Math.min(anchor.right, window.innerWidth - width - padding));
-  const top = Math.max(padding, Math.min(anchor.top - height, window.innerHeight - height - padding));
-  modelInfoPopup.style.left = `${left}px`;
-  modelInfoPopup.style.top = `${top}px`;
+function setupInfoPopover(buttonId, popupId, { hover = false } = {}) {
+  const button = document.getElementById(buttonId);
+  const popup = document.getElementById(popupId);
+  function position() {
+    if (!popup.matches(':popover-open')) return;
+    const anchor = button.getBoundingClientRect();
+    const padding = 10;
+    const width = popup.offsetWidth;
+    const height = popup.offsetHeight;
+    // Нижний левый угол у значка; на узком экране остаёмся в его пределах.
+    const left = Math.max(padding, Math.min(anchor.right, window.innerWidth - width - padding));
+    const top = Math.max(padding, Math.min(anchor.top - height, window.innerHeight - height - padding));
+    popup.style.left = `${left}px`;
+    popup.style.top = `${top}px`;
+  }
+  popup.addEventListener('toggle', position);
+  window.addEventListener('resize', position);
+  document.getElementById('menu').addEventListener('scroll', () => {
+    if (popup.matches(':popover-open')) popup.hidePopover();
+  });
+  if (!hover || !window.matchMedia('(hover: hover)').matches) return;
+  // Наведение на ⓘ показывает пояснение; клик по-прежнему его закрепляет.
+  let hideTimer = null;
+  const show = () => {
+    clearTimeout(hideTimer);
+    if (!popup.matches(':popover-open')) popup.showPopover();
+  };
+  const hide = () => {
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      if (!button.matches(':hover') && !popup.matches(':hover')) popup.hidePopover();
+    }, 200);
+  };
+  [button, popup].forEach(el => {
+    el.addEventListener('mouseenter', show);
+    el.addEventListener('mouseleave', hide);
+  });
 }
-modelInfoPopup.addEventListener('toggle', positionModelInfo);
-window.addEventListener('resize', positionModelInfo);
-document.getElementById('menu').addEventListener('scroll', () => {
-  if (modelInfoPopup.matches(':popover-open')) modelInfoPopup.hidePopover();
-});
+setupInfoPopover('model-info-button', 'model-info-popup');
+setupInfoPopover('descent-info-button', 'descent-info-popup', { hover: true });
+
+function syncDescentLabel() {
+  const valve = document.getElementById('inp-descent-mode').value === 'valve';
+  document.getElementById('lbl-descent').textContent = valve
+    ? 'Скорость спуска (м/с)'
+    : 'Скорость спуска у земли (м/с)';
+}
+document.getElementById('inp-descent-mode').addEventListener('change', syncDescentLabel);
 
 const hasPredictParams = applyPredictQueryParams();
 init();
@@ -2776,6 +2972,7 @@ document.getElementById('inp-float-dur-unit')?.addEventListener('change', syncFl
   syncAltitudeConversion(id);
 });
 toggleFloatDuration();
+syncDescentLabel();
 initResponsiveMenu();
 </script>
 </body>

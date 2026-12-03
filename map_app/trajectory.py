@@ -92,6 +92,41 @@ def pressure_to_altitude(p: float) -> float:
     return (lo + hi) / 2
 
 
+def _atmosphere_density(alt_m: float) -> float:
+    """Плотность воздуха по модели атмосферы NASA (как в Tawhiri/SondeHub), кг/м³."""
+    alt_m = max(0.0, alt_m)
+    if alt_m > 25_000:
+        temp = -131.21 + 0.00299 * alt_m
+        pressure = 2.488 * ((temp + 273.1) / 216.6) ** -11.388
+    elif alt_m > 11_000:
+        temp = -56.46
+        pressure = 22.65 * math.exp(1.73 - 0.000157 * alt_m)
+    else:
+        temp = 15.04 - 0.00649 * alt_m
+        pressure = 101.29 * ((temp + 273.1) / 288.08) ** 5.256
+    return pressure / (0.2869 * (temp + 273.1))
+
+
+# ρ₀ — плотность у уровня моря по той же модели (≈1.225 кг/м³).
+SEA_LEVEL_DENSITY = _atmosphere_density(0.0)
+
+
+def parachute_descent_rate(sea_level_rate: float, alt_m: float) -> float:
+    """
+    Скорость спуска на парашюте на высоте h.
+
+    Равновесие силы сопротивления и веса (m, Cd, S постоянны):
+        ½·Cd·S·ρ(h)·v(h)² = m·g  ⟹  v(h) = v₀·√(ρ₀/ρ(h)),
+    где v₀ — скорость у уровня моря, которую вводит пользователь.
+
+    В SondeHub/Tawhiri то же самое записано как v₀·1.1045/√ρ(h):
+    1.1045 ≈ √ρ₀. Здесь √ρ₀ берётся из той же модели атмосферы,
+    поэтому на уровне моря v(0) = v₀ ровно.
+    """
+    return sea_level_rate * math.sqrt(SEA_LEVEL_DENSITY / _atmosphere_density(alt_m))
+
+
+DESCENT_MODES = ('parachute', 'valve')
 
 
 # Заранее вычисляем высоту каждого уровня давления GFS для интерполяции
@@ -909,7 +944,15 @@ def calculate_trajectory(lat: float, lon: float, alt: float,
                           descent_rate: float,
                           profile: str = 'standard',
                           max_float_seconds: float = 172_800.0,
-                          gfs_mode: str = 'approx') -> tuple:
+                          gfs_mode: str = 'approx',
+                          descent_mode: str = 'parachute') -> tuple:
+    """
+    descent_mode:
+      'parachute' — спуск на парашюте: v(h) = v₀·√(ρ₀/ρ(h)), у земли v ≈ v₀;
+      'valve'     — спуск через клапан: постоянная скорость v₀ на всей высоте.
+    """
+    if descent_mode not in DESCENT_MODES:
+        raise ValueError('descent_mode must be parachute or valve')
 
 
     ascent_h  = burst_altitude / ascent_rate / 3600
@@ -1006,7 +1049,11 @@ def calculate_trajectory(lat: float, lon: float, alt: float,
 
         elif phase == 'descent':
             start_state = (cur_lat, cur_lon, cur_alt, cur_time)
-            vertical_rate = lambda _height: -descent_rate
+            if descent_mode == 'parachute':
+                vertical_rate = lambda height: -parachute_descent_rate(
+                    descent_rate, height)
+            else:
+                vertical_rate = lambda _height: -descent_rate
             next_lat, next_lon, next_alt = _rk4_step(
                 ds, cur_lat, cur_lon, cur_alt, cur_time, DT, vertical_rate)
             end_state = (
@@ -1038,6 +1085,7 @@ def calculate_trajectory(lat: float, lon: float, alt: float,
             'points':    len(trajectory),
             'api_calls': len(ds.steps) * len(ICON_LEVELS_HPA) * len(ICON_VARS),
             'gfs_mode':  gfs_mode,
+            'descent_mode': descent_mode,
             'grid':      '0.0625°',
             'levels':    len(ICON_LEVELS_HPA),
         }
@@ -1048,11 +1096,12 @@ def calculate_trajectory(lat: float, lon: float, alt: float,
     grid_label = GFS_GRIDS[gfs_mode]['label']
     file_suffix = GFS_GRIDS[gfs_mode]['file_suffix']
     info = {
-        'source':    (f'NOAA GFS AWS {grid_label} {file_suffix} — RK4, variable descent '
+        'source':    (f'NOAA GFS AWS {grid_label} {file_suffix} — RK4, {descent_mode} descent '
                       f'(run {ds.run_dt.strftime("%Y-%m-%d %HZ")})'),
         'points':    len(trajectory),
         'api_calls': len(ds.grids),
         'gfs_mode':  gfs_mode,
+        'descent_mode': descent_mode,
         'grid':      grid_label,
         'levels':    levels_count,
     }

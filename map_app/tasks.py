@@ -21,6 +21,7 @@ def predict_trajectory_task(params):
         params['profile'],
         params['max_float_seconds'],
         params['gfs_mode'],
+        params.get('descent_mode', 'parachute'),
     )
 
     return {'trajectory': trajectory, 'info': info}

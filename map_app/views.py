@@ -44,6 +44,11 @@ def _clean_predict_params(data):
         raise ValueError('gfs_mode must be approx, full or icon')
     params['gfs_mode'] = gfs_mode
 
+    descent_mode = str(data.get('descent_mode', 'parachute'))
+    if descent_mode not in ('parachute', 'valve'):
+        raise ValueError('descent_mode must be parachute or valve')
+    params['descent_mode'] = descent_mode
+
     if params['ascent_rate'] <= 0 or params['descent_rate'] <= 0:
         raise ValueError('Ascent and descent rates must be greater than zero')
     if params['max_float_seconds'] <= 0:
@@ -134,7 +139,8 @@ def predict_trajectory(request):
         "descent_rate":   5.0,         // m/s
         "profile":        "standard",  // or "float_profile"
         "max_float_seconds": 172800,   // seconds
-        "gfs_mode":       "approx"     // "approx" or "full"
+        "gfs_mode":       "approx",    // "approx" or "full"
+        "descent_mode":   "parachute"  // "parachute" (v = v0·√(ρ0/ρ(h))) or "valve" (const)
     }
     """
     try:
@@ -163,6 +169,9 @@ def predict_trajectory(request):
             raise ValueError('Float duration must be greater than zero')
         if gfs_mode not in ('approx', 'full', 'icon'):
             raise ValueError('gfs_mode must be approx, full or icon')
+        descent_mode     = str(data.get('descent_mode', 'parachute'))
+        if descent_mode not in ('parachute', 'valve'):
+            raise ValueError('descent_mode must be parachute or valve')
 
         date_str = data.get('launch_date', datetime.utcnow().strftime('%Y-%m-%d'))
         time_str = data.get('launch_time', '00:00')
@@ -172,6 +181,7 @@ def predict_trajectory(request):
             lat, lon, alt, launch_dt,
             ascent_rate, float_alt, burst_alt,
             descent_rate, profile, max_float_seconds, gfs_mode,
+            descent_mode,
         )
 
         return JsonResponse({'trajectory': trajectory, 'info': info})
