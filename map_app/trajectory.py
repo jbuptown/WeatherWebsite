@@ -9,7 +9,6 @@ Interpolation: linear latitude, longitude, altitude and time
 Integration  : fourth-order Runge-Kutta, dt = 60 seconds
 """
 
-import bz2
 import math
 import os
 import hashlib
@@ -21,6 +20,7 @@ from threading import Lock, local
 
 import requests
 import eccodes
+import numpy as np
 from datetime import datetime, timedelta
 
 from .elevation import get_elevation
@@ -625,12 +625,15 @@ def build_gfs_dataset(lat: float, lon: float,
 
 # ─────────────────────── ICON-EU (DWD) ──────────────────────────────────────
 
-ICON_BASE = 'https://opendata.dwd.de/weather/nwp/icon-eu/grib'
+# С 2026 г. DWD раскладывает данные по схеме v1: переменная/тип уровня/уровень (Па)/прогон/шаг.
+ICON_BASE = 'https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p'
 ICON_LEVELS_HPA = [1000, 950, 925, 900, 875, 850, 825, 800, 775, 700,
                    600, 500, 400, 300, 250, 200, 150, 100, 70, 50]
 ICON_VARS = ('u', 'v', 'fi')
 # 8 потоков с keep-alive выжимают из DWD ~15 МБ/с; при 16 сервер начинает тормозить.
 ICON_DOWNLOAD_WORKERS = 8
+# В схеме v1 ICON-EU лежит только на родной треугольной сетке; пересчитываем её на регулярную.
+ICON_GRID_STEP = 0.0625
 ICON_CACHE_KEEP_HOURS = 12           # прогоны старше этого удаляются из .icon_cache
 GRAVITY = 9.80665
 
@@ -656,21 +659,30 @@ def _icon_cache_dir() -> Path:
 
 
 def _icon_url(run_dt: datetime, step: int, level: int, var: str) -> str:
-    run = run_dt.strftime('%Y%m%d%H')
-    filename = (
-        f'icon-eu_europe_regular-lat-lon_pressure-level_'
-        f'{run}_{step:03d}_{level}_{var.upper()}.grib2.bz2'
+    # lvt1/100 — изобарические уровни, номер уровня в паскалях; ':' в имени прогона кодируется как %3A
+    return (
+        f'{ICON_BASE}/{var.upper()}/lvt1/100/lv1/{level * 100}'
+        f'/r/{run_dt:%Y-%m-%dT%H}%3A00/s/PT{step:03d}H00M.grib2'
     )
-    return f'{ICON_BASE}/{run_dt.hour:02d}/{var}/{filename}'
 
 
 def _icon_download(run_dt: datetime, step: int, level: int, var: str) -> Path:
-    """Скачивает один файл ICON-EU и возвращает путь к распакованному .grib2."""
+    """Скачивает один файл ICON-EU и возвращает путь к .grib2."""
     path = _icon_cache_dir() / f'{run_dt:%Y%m%d%H}_{step:03d}_{level}_{var}.grib2'
+    return _icon_fetch(_icon_url(run_dt, step, level, var), path)
+
+
+def _icon_download_coords(run_dt: datetime, var: str) -> Path:
+    """Координаты центров ячеек сетки ICON: var = 'CLAT' или 'CLON', в градусах."""
+    path = _icon_cache_dir() / f'{run_dt:%Y%m%d%H}_grid_{var.lower()}.grib2'
+    url = f'{ICON_BASE}/{var}/r/{run_dt:%Y-%m-%dT%H}%3A00/s/PT000H00M.grib2'
+    return _icon_fetch(url, path)
+
+
+def _icon_fetch(url: str, path: Path) -> Path:
     if path.exists():
         return path
 
-    url = _icon_url(run_dt, step, level, var)
     for attempt in range(3):            # DWD иногда обрывает соединение
         try:
             response = _icon_session().get(url, timeout=60)
@@ -682,42 +694,64 @@ def _icon_download(run_dt: datetime, step: int, level: int, var: str) -> Path:
         raise RuntimeError(f'ICON: нет файла {url} (HTTP {response.status_code})')
 
     tmp = path.with_suffix('.tmp')
-    tmp.write_bytes(bz2.decompress(response.content))
+    tmp.write_bytes(response.content)   # в схеме v1 файлы уже не сжаты bz2
     os.replace(tmp, path)
     return path
 
 
-def _icon_read(path: Path, lat: float, lon: float, margin: float) -> dict:
-    """Читает GRIB ICON и вырезает кусок сетки вокруг точки: ± margin градусов."""
+def _icon_values(path: Path) -> np.ndarray:
+    """Все значения поля ICON: по одному на ячейку треугольной сетки."""
     with ECCODES_PARSE_LOCK, open(path, 'rb') as f:
         msg = eccodes.codes_grib_new_from_file(f)
         try:
-            ni = eccodes.codes_get(msg, 'Ni')
-            nj = eccodes.codes_get(msg, 'Nj')
-            lat0 = eccodes.codes_get(msg, 'latitudeOfFirstGridPointInDegrees')
-            lon0 = eccodes.codes_get(msg, 'longitudeOfFirstGridPointInDegrees')
-            step = eccodes.codes_get(msg, 'iDirectionIncrementInDegrees')
-            table = eccodes.codes_get_values(msg).reshape(nj, ni)
+            return eccodes.codes_get_values(msg)
         finally:
             eccodes.codes_release(msg)
 
-    if lon0 > 180:
-        lon0 = lon0 - 360
 
-    j_min = max(0, int((lat - margin - lat0) / step))
-    j_max = min(nj - 1, int((lat + margin - lat0) / step) + 1)
-    i_min = max(0, int((lon - margin - lon0) / step))
-    i_max = min(ni - 1, int((lon + margin - lon0) / step) + 1)
-    if j_min >= j_max or i_min >= i_max:
+def _icon_regrid_index(clat: np.ndarray, clon: np.ndarray,
+                       lat: float, lon: float, margin: float) -> dict:
+    """
+    Регулярная сетка ICON_GRID_STEP вокруг точки (± margin градусов) и для каждого её узла —
+    номер ближайшей ячейки ICON. Сетка ячеек у всех полей одна, поэтому считаем один раз,
+    а потом каждое поле пересчитывается одной выборкой values[index].
+    """
+    step = ICON_GRID_STEP
+    lat0 = math.floor((lat - margin) / step) * step
+    lon0 = math.floor((lon - margin) / step) * step
+    size = int(round(2 * margin / step)) + 2
+    nodes_lat = lat0 + np.arange(size) * step
+    nodes_lon = lon0 + np.arange(size) * step
+
+    near = np.nonzero(
+        (clat >= lat0 - step) & (clat <= nodes_lat[-1] + step)
+        & (clon >= lon0 - step) & (clon <= nodes_lon[-1] + step)
+    )[0]
+    if near.size == 0:
         raise ValueError(f'Точка {lat}, {lon} вне области ICON-EU (Европа)')
+    cell_lat = clat[near]
+    cell_lon = clon[near]
+    coslat = math.cos(math.radians(lat))   # градус долготы короче градуса широты
 
-    return {
-        'lat0': lat0 + j_min * step,
-        'lon0': lon0 + i_min * step,
-        'step': step,
-        # copy(): срез numpy держит в памяти всю сетку Европы (~7 МБ), а нам нужен кусок ~0.2 МБ
-        'values': table[j_min:j_max + 1, i_min:i_max + 1].copy(),
-    }
+    # Раскладываем ячейки по корзинам размером в шаг: ближайшая к узлу ячейка
+    # почти всегда в его корзине или в соседних.
+    buckets = {}
+    bj = np.floor((cell_lat - lat0) / step).astype(int)
+    bi = np.floor((cell_lon - lon0) / step).astype(int)
+    for n, key in enumerate(zip(bj.tolist(), bi.tolist())):
+        buckets.setdefault(key, []).append(n)
+
+    index = np.empty((size, size), dtype=np.int64)
+    for j in range(size):
+        for i in range(size):
+            cand = [n for dj in (-1, 0, 1) for di in (-1, 0, 1)
+                    for n in buckets.get((j + dj, i + di), ())]
+            # Узел за краем области ICON-EU: соседей нет, берём ближайшую ячейку из всех.
+            cand = np.array(cand) if cand else np.arange(near.size)
+            d = (cell_lat[cand] - nodes_lat[j]) ** 2 + ((cell_lon[cand] - nodes_lon[i]) * coslat) ** 2
+            index[j, i] = near[cand[np.argmin(d)]]
+
+    return {'lat0': lat0, 'lon0': lon0, 'step': step, 'index': index}
 
 
 def _icon_clean_cache(keep_run: datetime) -> None:
@@ -747,18 +781,18 @@ def _icon_steps(start_h: float, end_h: float) -> list:
 
 
 def _icon_run_dt(launch_dt: datetime, flight_hours: float) -> tuple:
-    """Самый свежий прогон ICON-EU (00/06/12/18 UTC), уже выложенный на сервер."""
+    """Самый свежий прогон ICON-EU (каждые 3 ч; 03/09/15/21 UTC — только до +51 ч), уже выложенный на сервер."""
     now = datetime.utcnow()
     start = min(launch_dt, now)
-    run = start.replace(hour=start.hour // 6 * 6, minute=0, second=0, microsecond=0)
-    for _ in range(5):                  # DWD хранит прогоны примерно сутки
+    run = start.replace(hour=start.hour // 3 * 3, minute=0, second=0, microsecond=0)
+    for _ in range(9):                  # DWD хранит прогоны примерно сутки
         start_h = (launch_dt - run).total_seconds() / 3600
         if 0 <= start_h and start_h + flight_hours <= 120:
             steps = _icon_steps(start_h, start_h + flight_hours)
             probe = _icon_url(run, steps[-1], ICON_LEVELS_HPA[-1], 'v')
             if _icon_session().head(probe, timeout=15).status_code == 200:
                 return run, steps
-        run -= timedelta(hours=6)
+        run -= timedelta(hours=3)
     raise ValueError(
         'ICON-EU хранит прогоны только за последние сутки. '
         'Выберите дату запуска ближе к текущей или сетку GFS'
@@ -875,9 +909,19 @@ def build_icon_dataset(lat: float, lon: float,
     with ThreadPoolExecutor(max_workers=ICON_DOWNLOAD_WORKERS) as executor:
         paths = list(executor.map(lambda job: _icon_download(run_dt, *job), jobs))
 
+    clat = _icon_values(_icon_download_coords(run_dt, 'CLAT'))
+    clon = _icon_values(_icon_download_coords(run_dt, 'CLON'))
+    grid = _icon_regrid_index(clat, clon, lat, lon, margin)
+
     fields = {}
     for (step, level, var), path in zip(jobs, paths):
-        field = _icon_read(path, lat, lon, margin)
+        values = _icon_values(path)
+        if values.size != clat.size:
+            raise RuntimeError(f'ICON: сетка поля {path.name} не совпадает с CLAT/CLON')
+        field = {
+            'lat0': grid['lat0'], 'lon0': grid['lon0'], 'step': grid['step'],
+            'values': values[grid['index']],
+        }
         if var == 'fi':
             field['values'] = field['values'] / GRAVITY
         if step not in fields:
