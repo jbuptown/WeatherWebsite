@@ -776,7 +776,8 @@ def _icon_steps(start_h: float, end_h: float) -> list:
     last = min((s for s in available if s >= end_h), default=120)
     steps = [s for s in available if first <= s <= last]
     if last - first > 12:               # длинный полёт: хватит одного часа из трёх
-        steps = [s for s in steps if s % 3 == 0 or s == last]
+        # first и last оставляем всегда: иначе момент старта окажется раньше первого шага
+        steps = [s for s in steps if s % 3 == 0 or s in (first, last)]
     return steps
 
 
@@ -858,8 +859,8 @@ class IconDataset:
         """Час «до», час «после» и доля пути между ними."""
         hours = (dt_utc - self.run_dt).total_seconds() / 3600
         s0 = max((s for s in self.steps if s <= hours), default=self.steps[0])
-        later = [s for s in self.steps if s > hours]
-        if not later:
+        later = [s for s in self.steps if s > s0 and s > hours]
+        if not later or hours <= s0:    # за краями прогноза берём ближайший шаг
             return s0, s0, 0.0
         s1 = later[0]
         return s0, s1, max(0.0, min(1.0, (hours - s0) / (s1 - s0)))
