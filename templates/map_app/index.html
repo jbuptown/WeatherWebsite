@@ -1511,7 +1511,10 @@ function clearRuler() {
   if (!rulerLine || !rulerMarkers) return;
 
   rulerLine.setLatLngs([]);
-  rulerMarkers.clearLayers();
+  // Чистим вложенные группы, а не rulerMarkers: иначе сами группы
+  // слетают с карты и новые точки и подписи больше не видны.
+  rulerVertices.clearLayers();
+  rulerLabels.clearLayers();
   rulerLastPoint = null;
   rulerPoints = [];
 }
