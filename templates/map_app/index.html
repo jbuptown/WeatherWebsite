@@ -736,33 +736,7 @@ body:not(.has-trajectories) #btn-traj-open {
   display: none;
 }
 
-    @media (max-width: 700px) {
-      #traj-panel {
-        display: none;
-        top: 120px;
-        bottom: auto;
-        left: 10px;
-        right: 10px;
-        width: auto;
-        max-height: calc(100% - 320px);
-        z-index: 99;
-      }
-      #traj-panel.open { display: block; }
-      #btn-traj-open {
-        display: block;
-        position: fixed;
-        top: 70px;
-        right: 10px;
-        z-index: 99;
-        padding: 10px 14px;
-        border: 1px solid #333;
-        border-radius: 6px;
-        background: var(--ink);
-        color: #fff;
-        font-size: 13px;
-        cursor: pointer;
-      }
-    }
+    .sheet-legend { display: none; }
     @media (max-width: 700px) {
       #menu {
         display: none;
@@ -791,7 +765,9 @@ body:not(.has-trajectories) #btn-traj-open {
         bottom: 100px;
       }
       #status-bar {
-        bottom: 12px;
+        /* Сверху, под кнопками: внизу шторка, масштаб и линейка */
+        top: 70px;
+        bottom: auto;
         white-space: normal;
         width: calc(100% - 20px);
       }
@@ -844,16 +820,59 @@ body:not(.has-trajectories) #btn-traj-open {
     #traj-panel.collapsed .panel-head { margin-bottom: 0; }
     #traj-panel.collapsed { padding-top: 10px; padding-bottom: 10px; }
     @media (max-width: 700px) {
-      /* На телефоне панель траекторий открывается кнопкой поверх карты */
+      /* На телефоне траектории — нижняя шторка: в свёрнутом виде видна только
+         шапка с легендой, по тапу выезжает список. Середина экрана остаётся
+         под трек, а масштаб и линейка поднимаются над шторкой (--sheet-h). */
       .leaflet-control#traj-panel {
         position: fixed;
-        top: 120px; left: 10px; right: 10px;
+        top: auto; left: 0; right: 0; bottom: 0;
         margin: 0;
         width: auto;
-        max-height: calc(100% - 320px) !important;
+        max-height: 48vh !important;
+        padding: 0 16px calc(10px + env(safe-area-inset-bottom));
+        border: 1px solid #333;
+        border-bottom: none;
+        border-radius: 16px 16px 0 0;
+        box-shadow: 0 -6px 24px rgba(0, 0, 0, .35);
       }
+      #traj-panel .panel-head,
+      #traj-panel.collapsed .panel-head {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        flex-wrap: wrap;
+        row-gap: 6px;
+        margin: 0;
+        padding: 18px 0 10px;
+        background: var(--ink);
+        cursor: pointer;
+      }
+      /* «Ручка» шторки */
+      #traj-panel .panel-head::before {
+        content: '';
+        position: absolute;
+        top: 7px; left: 50%;
+        width: 40px; height: 4px;
+        margin-left: -20px;
+        border-radius: 2px;
+        background: #555;
+      }
+      #traj-panel .panel-head h2 { font-size: 15px; }
+      #traj-count { color: var(--orange-soft); font-weight: 400; }
       #traj-panel .panel-toggle { display: none; }
-      #traj-panel.collapsed .panel-body { display: block; }
+      #traj-panel .panel-body,
+      #traj-panel.collapsed .panel-body { display: none; }
+      #traj-panel.sheet-open .panel-body { display: block; }
+      .sheet-legend {
+        display: flex;
+        gap: 12px;
+        font-size: 12px;
+        color: var(--white-soft);
+      }
+      .sheet-legend span { display: flex; align-items: center; gap: 5px; }
+      .sheet-legend i { width: 9px; height: 9px; border-radius: 50%; }
+      .leaflet-control#legend { display: none !important; }
+      .leaflet-bottom { bottom: var(--sheet-h, 0px); }
     }
 
     /* ── Линейка: общая чёрно-оранжевая тема ── */
@@ -1214,12 +1233,18 @@ body:not(.has-trajectories) #btn-traj-open {
   </div>
 
   <button id="btn-clear" onclick="clearTrajectory()">Очистить карту</button>
-  <div id="app-version">Версия 1ПТ1026</div>
+  <div id="app-version">Версия 1ПТ1226</div>
 </div>
 
 <div class="card" id="traj-panel">
-  <div class="panel-head">
-    <h2>Траектории</h2>
+  <div class="panel-head" onclick="toggleSheet(event)">
+    <h2>Траектории <span id="traj-count"></span></h2>
+    <!-- На телефоне легенда живёт в шапке шторки, а не отдельным блоком -->
+    <div class="sheet-legend" aria-hidden="true">
+      <span><i style="background:#3f9b58"></i>Подъём</span>
+      <span><i style="background:#4f8ade"></i>Дрейф</span>
+      <span><i style="background:#df715f"></i>Спуск</span>
+    </div>
     <button type="button" class="panel-toggle" onclick="togglePanel('traj-panel')"
             title="Скрыть" aria-label="Скрыть список траекторий" aria-expanded="true"></button>
   </div>
@@ -1241,7 +1266,7 @@ body:not(.has-trajectories) #btn-traj-open {
 
 <script>
 // ─────────────── Инициализация карты ──────────────
-let map, trajCollection, balloonLayout;
+let map, trajCollection, balloonLayout, layersControl;
 
 // API Яндекса подключается асинхронно, поэтому всё, что трогает карту,
 // ждёт init(). Стартовая точка из query-параметров копится здесь.
@@ -1299,9 +1324,11 @@ function init() {
         'Яндекс Гибрид': yandexHybrid
     };
     osm.addTo(map);
-    L.control.layers(baseLayers).addTo(map);
+    layersControl = L.control.layers(baseLayers).addTo(map);
     map.attributionControl.setPrefix(false);
     map.on('baselayerchange', function (e) {
+    // На телефоне список карт сам не закрывается — закрываем после выбора
+    layersControl.collapse();
     const center = map.getCenter();
     const zoom = map.getZoom();
 
@@ -1317,7 +1344,12 @@ function init() {
     trajCollection = L.layerGroup().addTo(map);
     initRuler();
     mountMapPanels();
+    // Одна панель за раз: открыли выбор карты — шторка сворачивается
+    layersControl.getContainer().addEventListener('click', () => {
+      if (isMobileLayout()) setSheetOpen(false);
+    });
     map.on('click', function (e) {
+      if (isMobileLayout()) setSheetOpen(false);
       if (rulerOn) return;
         const lat = Number(e.latlng.lat.toFixed(6));
         const lon = Number(e.latlng.lng.toFixed(6));
@@ -1443,6 +1475,7 @@ function mountMapPanels() {
     const layers = map.getContainer().querySelector('.leaflet-control-layers');
     if (layers) ro.observe(layers);
     ro.observe(document.getElementById('legend'));
+    ro.observe(document.getElementById('traj-panel'));
   }
   fit();
 }
@@ -1450,7 +1483,14 @@ function mountMapPanels() {
 function fitTrajPanel() {
   const panel = document.getElementById('traj-panel');
   if (!map || !panel) return;
-  if (isMobileLayout()) { panel.style.maxHeight = ''; return; }
+  if (isMobileLayout()) {
+    panel.style.maxHeight = '';
+    // Высота шторки — чтобы масштаб, линейка и строка состояния стояли над ней
+    const visible = document.body.classList.contains('has-trajectories');
+    document.documentElement.style.setProperty('--sheet-h', (visible ? panel.offsetHeight : 0) + 'px');
+    return;
+  }
+  document.documentElement.style.setProperty('--sheet-h', '0px');
   const corner = map.getContainer().querySelector('.leaflet-top.leaflet-right');
   const topEdge = corner ? corner.getBoundingClientRect().bottom : 0;
   const bottom = panel.getBoundingClientRect().bottom;
@@ -1565,13 +1605,30 @@ function saveTrajectory(params, info, points) {
   return trajectory;
 }
 function zoomToTrajectory(t) {
-  map.fitBounds(t.points.map(p => [p.lat, p.lon]), { padding: [40, 40] });
-  if (isMobileLayout()){
-    document.getElementById('traj-panel').classList.remove('open');
-  }
+  // На телефоне сначала сворачиваем шторку, чтобы отступ считался от её шапки
+  if (isMobileLayout()) setSheetOpen(false);
+  map.fitBounds(t.points.map(p => [p.lat, p.lon]), fitPadding());
 }
 function toggleTrajPanel() {
   document.getElementById('traj-panel').classList.toggle('open');
+}
+// Отступы для fitBounds: на телефоне трек не должен уходить под шторку
+// снизу и под кнопки сверху.
+function fitPadding() {
+  if (!isMobileLayout()) return { padding: [40, 40] };
+  const sheet = document.body.classList.contains('has-trajectories')
+    ? document.getElementById('traj-panel').offsetHeight : 0;
+  return { paddingTopLeft: [24, 70], paddingBottomRight: [24, sheet + 24] };
+}
+function setSheetOpen(open) {
+  const panel = document.getElementById('traj-panel');
+  panel.classList.toggle('sheet-open', open);
+  if (open) layersControl?.collapse();
+  fitTrajPanel();
+}
+function toggleSheet(event) {
+  if (!isMobileLayout() || event.target.closest('.panel-toggle')) return;
+  setSheetOpen(!document.getElementById('traj-panel').classList.contains('sheet-open'));
 }
 function toggleTrajectoryVisibility(id) {
   const trajectory = trajectories.find(item => item.id === id);
@@ -1604,6 +1661,7 @@ function renderTrajectoryList() {
   const list = document.getElementById('traj-list');
   list.innerHTML = '';
   document.body.classList.toggle('has-trajectories', trajectories.length > 0);
+  document.getElementById('traj-count').textContent = trajectories.length ? `· ${trajectories.length}` : '';
   fitTrajPanel();
 
   if (trajectories.length === 0) {
@@ -2515,6 +2573,10 @@ function toggleFloatDuration() {
 let menuOpen = true;
 function toggleMenu() {
   menuOpen = !menuOpen;
+  if (menuOpen && isMobileLayout()) {
+    setSheetOpen(false);
+    layersControl?.collapse();
+  }
   document.getElementById('menu').style.display = menuOpen ? 'flex' : 'none';
   document.getElementById('btn-menu-open').classList.toggle('visible', !menuOpen);
 }
@@ -2867,7 +2929,7 @@ function drawTrajectory(
   if (fit) {
     map.fitBounds(
       [[Math.min(...lats), Math.min(...lons)], [Math.max(...lats), Math.max(...lons)]],
-      {padding: [40,40]},
+      fitPadding(),
     );
   }
 
