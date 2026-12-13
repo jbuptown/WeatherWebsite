@@ -737,6 +737,25 @@ body:not(.has-trajectories) #btn-traj-open {
 }
 
     .sheet-legend { display: none; }
+    .layers-close { display: none; }
+    @media (max-width: 700px) {
+      .leaflet-control-layers-list { position: relative; }
+      .layers-close {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        float: right;
+        width: 32px; height: 32px;
+        margin: -2px -4px 4px 8px;
+        padding: 0;
+        border: none;
+        border-radius: 6px;
+        background: var(--ink-muted);
+        color: var(--white-soft);
+        font-size: 16px;
+        cursor: pointer;
+      }
+    }
     @media (max-width: 700px) {
       #menu {
         display: none;
@@ -834,7 +853,10 @@ body:not(.has-trajectories) #btn-traj-open {
         border-bottom: none;
         border-radius: 16px 16px 0 0;
         box-shadow: 0 -6px 24px rgba(0, 0, 0, .35);
+        transition: height .2s ease-out;
       }
+      /* Пока тянем — без анимации, высота идёт ровно за пальцем */
+      .leaflet-control#traj-panel.sheet-dragging { transition: none; }
       #traj-panel .panel-head,
       #traj-panel.collapsed .panel-head {
         position: sticky;
@@ -846,6 +868,9 @@ body:not(.has-trajectories) #btn-traj-open {
         padding: 18px 0 10px;
         background: var(--ink);
         cursor: pointer;
+        /* Жест по шапке — это перетаскивание шторки, а не прокрутка страницы */
+        touch-action: none;
+        user-select: none;
       }
       /* «Ручка» шторки */
       #traj-panel .panel-head::before {
@@ -1344,10 +1369,23 @@ function init() {
     trajCollection = L.layerGroup().addTo(map);
     initRuler();
     mountMapPanels();
+    initSheetDrag();
     // Одна панель за раз: открыли выбор карты — шторка сворачивается
     layersControl.getContainer().addEventListener('click', () => {
       if (isMobileLayout()) setSheetOpen(false);
     });
+    // Кнопка «✕», чтобы закрыть список карт, ничего не выбирая.
+    // На телефоне иначе его не закрыть: тап по карте ставит точку старта.
+    const layersClose = L.DomUtil.create('button', 'layers-close');
+    layersClose.type = 'button';
+    layersClose.textContent = '✕';
+    layersClose.title = 'Закрыть';
+    layersClose.setAttribute('aria-label', 'Закрыть выбор карты');
+    layersClose.addEventListener('click', event => {
+      event.stopPropagation();
+      layersControl.collapse();
+    });
+    layersControl.getContainer().querySelector('.leaflet-control-layers-list').prepend(layersClose);
     map.on('click', function (e) {
       if (isMobileLayout()) setSheetOpen(false);
       if (rulerOn) return;
@@ -1626,9 +1664,82 @@ function setSheetOpen(open) {
   if (open) layersControl?.collapse();
   fitTrajPanel();
 }
+let sheetDragged = false;
 function toggleSheet(event) {
   if (!isMobileLayout() || event.target.closest('.panel-toggle')) return;
+  // После перетаскивания браузер может прислать ещё и click — его пропускаем
+  if (sheetDragged) { sheetDragged = false; return; }
   setSheetOpen(!document.getElementById('traj-panel').classList.contains('sheet-open'));
+}
+
+// Шторку можно тянуть за шапку: высота идёт за пальцем, а после отпускания
+// шторка доезжает до открытого или свёрнутого положения — куда ближе
+// или куда был последний рывок.
+function initSheetDrag() {
+  const panel = document.getElementById('traj-panel');
+  const head = panel.querySelector('.panel-head');
+  let drag = null;
+
+  head.addEventListener('pointerdown', event => {
+    if (!isMobileLayout() || event.button > 0) return;
+    const wasOpen = panel.classList.contains('sheet-open');
+    const startHeight = panel.offsetHeight;
+    // Список должен быть в разметке, чтобы было что вытягивать
+    panel.classList.add('sheet-open', 'sheet-dragging');
+    const maxHeight = Math.min(panel.scrollHeight, window.innerHeight * 0.48);
+    panel.style.height = startHeight + 'px';
+    drag = {
+      startY: event.clientY,
+      lastY: event.clientY,
+      velocity: 0,
+      lastTime: event.timeStamp,
+      startHeight,
+      minHeight: head.offsetHeight,
+      maxHeight,
+      wasOpen,
+      moved: false,
+    };
+    head.setPointerCapture(event.pointerId);
+  });
+
+  head.addEventListener('pointermove', event => {
+    if (!drag) return;
+    const dy = event.clientY - drag.startY;
+    if (Math.abs(dy) > 6) drag.moved = true;
+    const dt = Math.max(1, event.timeStamp - drag.lastTime);
+    drag.velocity = (event.clientY - drag.lastY) / dt; // px/мс, вниз > 0
+    drag.lastY = event.clientY;
+    drag.lastTime = event.timeStamp;
+    const height = Math.min(drag.maxHeight, Math.max(drag.minHeight, drag.startHeight - dy));
+    panel.style.height = height + 'px';
+  });
+
+  const finish = () => {
+    if (!drag) return;
+    const { moved, wasOpen, velocity, minHeight, maxHeight } = drag;
+    drag = null;
+    panel.classList.remove('sheet-dragging');
+    if (!moved) {
+      // Это был тап: вернуть как было, переключит обработчик click
+      panel.classList.toggle('sheet-open', wasOpen);
+      panel.style.height = '';
+      return;
+    }
+    sheetDragged = true;
+    setTimeout(() => { sheetDragged = false; }, 400);
+    const height = panel.offsetHeight;
+    const open = Math.abs(velocity) > 0.3
+      ? velocity < 0
+      : height > (minHeight + maxHeight) / 2;
+    // Доезжаем до конечной высоты с анимацией, потом отдаём высоту CSS
+    panel.style.height = (open ? maxHeight : minHeight) + 'px';
+    setTimeout(() => {
+      panel.style.height = '';
+      setSheetOpen(open);
+    }, 200);
+  };
+  head.addEventListener('pointerup', finish);
+  head.addEventListener('pointercancel', finish);
 }
 function toggleTrajectoryVisibility(id) {
   const trajectory = trajectories.find(item => item.id === id);
@@ -2592,10 +2703,6 @@ function initResponsiveMenu() {
   menuOpen = !isMobileLayout();
   menu.style.display = menuOpen ? 'flex' : 'none';
   menuButton.classList.toggle('visible', !menuOpen);
-
-  if (!menuOpen) {
-    showStatus('Кликните точку старта на карте');
-  }
 }
 
 // ─────────────── Цвета фаз ──────────────────────
@@ -2747,6 +2854,9 @@ async function runPrediction() {
   }
 
   placeStartMarker(lat, lon);
+
+  // На телефоне меню закрывает всю карту — убираем его сразу, а не после расчёта
+  if (isMobileLayout() && menuOpen) toggleMenu();
 
   document.getElementById('loading').classList.add('show');
   document.getElementById('btn-calc').disabled = true;
