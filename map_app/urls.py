@@ -9,4 +9,5 @@ urlpatterns = [
     path('api/predict/', views.predict_trajectory, name='predict_trajectory'),
     path('api/predict/start/', views.predict_start, name='predict_start'),
     path('api/predict/status/<str:job_id>/', views.predict_status, name='predict_status'),
+    path('api/airways/fpln/<str:layer>/<int:z>/<int:x>/<int:y>/', views.fpln_tile, name='fpln_tile'),
 ]
