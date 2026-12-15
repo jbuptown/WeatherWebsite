@@ -1,8 +1,10 @@
 import json
 from datetime import datetime
 
+import requests
+from django.core.cache import cache
 from django.shortcuts import render
-from django.http import JsonResponse
+from django.http import HttpResponse, JsonResponse
 from django.views.decorators.http import require_http_methods
 from django.views.decorators.csrf import csrf_exempt, ensure_csrf_cookie
 
@@ -234,3 +236,27 @@ def predict_status(request, job_id):
         payload['status'] = 'queued'
 
     return JsonResponse(payload)
+
+# ─────────────── Воздушные трассы fpln.ru (тестовый слой для сравнения) ───────────────
+# У fpln.ru нет CORS-заголовков, поэтому браузер ходит за тайлами через нас.
+FPLN_TILE_URL = 'https://fpln.ru/api/air-space/tile/{layer}/{z}/{x}/{y}'
+FPLN_LAYERS = {'AL', 'LL'}  # AL — воздушные трассы, LL — МВЛ
+
+
+@require_http_methods(["GET"])
+def fpln_tile(request, layer, z, x, y):
+    if layer not in FPLN_LAYERS or not 0 <= z <= 18:
+        return JsonResponse({'error': 'unknown layer'}, status=404)
+    key = f'fpln:{layer}:{z}:{x}:{y}'
+    body = cache.get(key)
+    if body is None:
+        try:
+            resp = requests.get(FPLN_TILE_URL.format(layer=layer, z=z, x=x, y=y), timeout=10)
+            resp.raise_for_status()
+        except requests.RequestException as exc:
+            return JsonResponse({'error': f'fpln.ru: {exc}'}, status=502)
+        body = resp.content
+        cache.set(key, body, 24 * 3600)
+    response = HttpResponse(body, content_type='application/json')
+    response['Cache-Control'] = 'public, max-age=86400'
+    return response

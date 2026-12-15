@@ -91,6 +91,16 @@ RQ_QUEUES = {
     },
 }
 
+# Кэш (тайлы трасс fpln.ru). В докере есть Redis — общий кэш на все воркеры
+# gunicorn и переживает перезапуск; локально без REDIS_HOST — в памяти процесса.
+if os.environ.get('REDIS_HOST'):
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': f"redis://{os.environ['REDIS_HOST']}:{os.environ.get('REDIS_PORT', '6379')}/1",
+        },
+    }
+
 # Проверка паролей
 AUTH_PASSWORD_VALIDATORS = [
     {

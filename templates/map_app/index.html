@@ -1367,6 +1367,7 @@ function init() {
 });
 
     trajCollection = L.layerGroup().addTo(map);
+    initAirways();
     initRuler();
     mountMapPanels();
     initSheetDrag();
@@ -1404,6 +1405,117 @@ function init() {
     }
     if (hasPredictParams) runPrediction();
 }
+// ─────────────── Воздушные трассы (тест: Минтранс №249 против fpln.ru) ───────────────
+const AIRWAY_STYLE = {
+  awy:  { color: '#1e6fd9', name: 'трасса' },
+  rnav: { color: '#8a3ffc', name: 'RNAV-маршрут' },
+  mvl:  { color: '#1a9e55', name: 'МВЛ' },
+};
+
+function initAirways() {
+  const renderer = L.canvas({ padding: 0.5 });
+
+  // Трассы из приказа Минтранса: GeoJSON грузим при первом включении слоя
+  const mintrans = L.geoJSON(null, {
+    renderer,
+    style: f => ({
+      color: AIRWAY_STYLE[f.properties.kind].color,
+      weight: 2,
+      opacity: 0.85,
+      dashArray: f.properties.international ? null : '6 4',
+    }),
+    onEachFeature: (f, layer) => {
+      const p = f.properties;
+      const extra = p.spec ? `спецификация: ${p.spec}` : (p.width_km ? `ширина: ${p.width_km} км` : '');
+      layer.bindPopup(
+        `<b>${AIRWAY_STYLE[p.kind].name} №${p.num}</b> (раздел ${p.section}, ` +
+        `${p.international ? 'международная' : 'внутренняя'})<br>` +
+        `эшелоны/высоты: ${p.levels || '—'}<br>${extra}<br><small>Приказ Минтранса №249 от 23.07.2020</small>`
+      );
+    },
+  });
+  let mintransLoaded = false;
+  mintrans.on('add', async () => {
+    if (mintransLoaded) return;
+    mintransLoaded = true;
+    const res = await fetch("{% static 'map_app/airways/mintrans_249.geojson' %}");
+    mintrans.addData(await res.json());
+  });
+
+  layersControl.addOverlay(mintrans, 'Трассы и МВЛ — Минтранс №249 (2020)');
+  layersControl.addOverlay(fplnTileLayer('AL', '#ff7a00'), 'Трассы — fpln.ru');
+  layersControl.addOverlay(fplnTileLayer('LL', '#e0218a'), 'МВЛ — fpln.ru');
+}
+
+// Векторные тайлы fpln.ru (формат geojson-vt: координаты 0..4096 внутри тайла).
+// Тайлы fpln нарезаны в EPSG:3857, а с подложками Яндекса карта в EPSG:3395 —
+// поэтому каждую точку переводим в широту/долготу и заново проецируем в CRS карты,
+// иначе у Москвы слой съезжает на ~20 км к северу.
+// Адрес собирает Django, чтобы работало и под префиксом DJANGO_SCRIPT_NAME
+const FPLN_TILE_URL = "{% url 'fpln_tile' 'LAYER' 1 2 3 %}";
+
+function fplnTileLayer(type, color) {
+  const WEB = L.CRS.EPSG3857;
+  const FplnLayer = L.GridLayer.extend({
+    createTile(coords, done) {
+      const tile = L.DomUtil.create('canvas', 'leaflet-tile');
+      const size = this.getTileSize();
+      tile.width = size.x;
+      tile.height = size.y;
+      const crs = this._map.options.crs;
+      const z = coords.z;
+      const last = 2 ** z - 1;
+      const ox = coords.x * size.x, oy = coords.y * size.y;
+
+      // Какие тайлы fpln (по y) покрывают этот тайл карты: в 3395 их бывает два
+      const webRow = py => {
+        const lat = crs.pointToLatLng(L.point(ox, py), z).lat;
+        const row = Math.floor(WEB.latLngToPoint(L.latLng(lat, 0), z).y / size.y);
+        return Math.min(last, Math.max(0, row));
+      };
+      const rows = [];
+      for (let y = webRow(oy); y <= webRow(oy + size.y - 1); y++) rows.push(y);
+
+      Promise.all(rows.map(y =>
+        fetch(FPLN_TILE_URL.replace('LAYER/1/2/3', `${type}/${z}/${coords.x}/${y}`))
+          .then(r => r.ok ? r.json() : Promise.reject(new Error(r.status)))
+          .then(features => ({ y, features }))
+      ))
+        .then(parts => {
+          const ctx = tile.getContext('2d');
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 2;
+          ctx.globalAlpha = 0.8;
+          for (const { y, features } of parts) {
+            // пиксель тайла fpln → широта/долгота → пиксель этого тайла в CRS карты
+            const toPx = ([px, py]) => {
+              const ll = WEB.pointToLatLng(L.point((coords.x + px / 4096) * size.x, (y + py / 4096) * size.y), z);
+              const p = crs.latLngToPoint(ll, z);
+              return [p.x - ox, p.y - oy];
+            };
+            for (const f of features) {
+              if (f.type !== 2) continue;  // 1 — стрелки направления, их не рисуем
+              ctx.setLineDash(f.tags && f.tags.isInternational === false ? [8, 3] : []);
+              for (const line of f.geometry) {
+                ctx.beginPath();
+                line.forEach((v, i) => {
+                  const [x, yy] = toPx(v);
+                  i ? ctx.lineTo(x, yy) : ctx.moveTo(x, yy);
+                });
+                ctx.stroke();
+              }
+            }
+          }
+          done(null, tile);
+        })
+        .catch(err => done(err, tile));
+      return tile;
+    },
+  });
+  // На мелких зумах тайлы fpln весят сотни КБ, как и у них — с 4-го
+  return new FplnLayer({ minZoom: 4, zIndex: 5 });
+}
+
 function initRuler() {
   rulerLastPoint = null;
   const theme = getComputedStyle(document.documentElement);
