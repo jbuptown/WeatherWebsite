@@ -1252,7 +1252,7 @@ body:not(.has-trajectories) #btn-traj-open {
       <select id="export-format" aria-label="Формат файла">
         <option value="excel" selected>Excel</option>
         <option value="kml">KML</option>
-        <option value="k42">K42</option>
+        <option value="k42">СК42</option>
       </select>
     </div>
   </div>
@@ -2284,8 +2284,8 @@ function flightSecond(point, firstTime, index) {
   return index * 60;
 }
 
-// Градусы/минуты/секунды с запятой как десятичным разделителем и суффиксом
-// полушария — формат, привычный для полётных таблиц (56° 07' 53,61" N).
+// Градусы/минуты/целые секунды с суффиксом полушария — формат, привычный
+// для полётных таблиц (56° 07' 54" N).
 function toDmsCoord(value, positiveSuffix, negativeSuffix) {
   if (!Number.isFinite(value)) return '';
   const suffix = value >= 0 ? positiveSuffix : negativeSuffix;
@@ -2293,10 +2293,10 @@ function toDmsCoord(value, positiveSuffix, negativeSuffix) {
   let degrees = Math.floor(absolute);
   let minutesFloat = (absolute - degrees) * 60;
   let minutes = Math.floor(minutesFloat);
-  let seconds = Math.round((minutesFloat - minutes) * 60 * 100) / 100;
+  let seconds = Math.round((minutesFloat - minutes) * 60);
   if (seconds >= 60) { seconds -= 60; minutes += 1; }
   if (minutes >= 60) { minutes -= 60; degrees += 1; }
-  const secondsText = seconds.toFixed(2).replace('.', ',');
+  const secondsText = String(seconds).padStart(2, '0');
   return `${degrees}° ${String(minutes).padStart(2, '0')}' ${secondsText}" ${suffix}`;
 }
 
@@ -2320,9 +2320,9 @@ function mskTimeFraction(point) {
   return ((date.getUTCHours() * 60 + date.getUTCMinutes() + 180) % 1440) / 1440;
 }
 
-// Колонки координат: в Excel — широта/долгота WGS-84, в K42 — прямоугольные СК-42
-// всегда в 8-й зоне, как «Пулково 1942 зона 8 ГОСТ 51794-2008» (EPSG:28408).
-const K42_ZONE = 8;
+// Колонки координат: в Excel — широта/долгота WGS-84, в СК42 — они же плюс
+// прямоугольные СК-42. Зона определяется по долготе каждой точки (EPSG:28401…28432),
+// поэтому при переходе границы зон Y меняется скачком — смотрите столбец «Зона».
 
 const EXCEL_COORD_COLUMNS = {
   columns: [
@@ -2337,13 +2337,18 @@ const EXCEL_COORD_COLUMNS = {
 
 const K42_COORD_COLUMNS = {
   columns: [
+    { header: 'Широта WGS-84', key: 'lat', width: 22 },
+    { header: 'Долгота WGS-84', key: 'lon', width: 22 },
     { header: 'Зона', key: 'zone', width: 8 },
     { header: 'X СК-42, м', key: 'x', width: 14 },
     { header: 'Y СК-42, м', key: 'y', width: 14 },
   ],
   values: point => {
-    const gk = toSk42Gk(point.lat, point.lon, K42_ZONE);
-    return { zone: gk.zone, x: Math.round(gk.x), y: Math.round(gk.y) };
+    const gk = toSk42Gk(point.lat, point.lon);
+    return {
+      ...EXCEL_COORD_COLUMNS.values(point),
+      zone: gk.zone, x: Math.round(gk.x), y: Math.round(gk.y),
+    };
   },
   formats: { x: '0', y: '0' },
 };
